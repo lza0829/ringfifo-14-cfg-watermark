@@ -387,3 +387,58 @@ body {
   .twin { grid-template-columns: 1fr; }
   .meter-row { grid-template-columns: 1fr; }
 }
+
+/* 改线：红绿状态、线值列、置灭沿、沿革 */
+.green-line { color: #1f7a4d; font-weight: 600; }
+.ok-text { color: #1f7a4d; }
+.bad-text { color: #b43b36; }
+.sig-on { background: rgba(180, 59, 54, 0.16); font-weight: 600; }
+
+.slot.has-pending { border-color: #b43b36; box-shadow: 0 0 0 1px rgba(180, 59, 54, 0.35); }
+.pending-box {
+  margin: 0.5rem 0;
+  padding: 0.45rem 0.55rem;
+  border: 1px dashed #b43b36;
+  border-radius: 6px;
+  background: rgba(180, 59, 54, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.line-editor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+  margin: 0.55rem 0;
+}
+.line-editor label {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.78rem;
+  color: var(--ink-soft, #6b6258);
+  gap: 0.2rem;
+}
+.line-editor input {
+  width: 4.2rem;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid #b7ad9f;
+  border-radius: 5px;
+  font: inherit;
+}
+.history-box { margin-top: 1.1rem; }
+.history-box h3 { font-size: 1rem; margin-bottom: 0.5rem; }
+
+.load-row { background: rgba(31, 122, 77, 0.09); }
+.edge-tag, .req-tag, .load-tag {
+  display: inline-block;
+  margin: 0 0.25rem 0.2rem 0;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+.edge-tag { background: #243049; color: #cdd8ee; }
+.req-tag { background: rgba(180, 59, 54, 0.15); color: #b43b36; border: 1px solid #b43b36; }
+.load-tag { background: rgba(31, 122, 77, 0.14); color: #1f7a4d; border: 1px solid #1f7a4d; }
+.chip.ticket { border-color: var(--copper); color: var(--copper); }

@@ -36,6 +36,71 @@ class DrillBody(BaseModel):
     编号: str = Field(min_length=1)
 
 
+class ConfigBody(BaseModel):
+    实例: str = Field(min_length=1)
+    几乎满线: int = Field(ge=0)
+    几乎空线: int = Field(ge=0)
+
+
+def _line_consistency() -> tuple[bool, str]:
+    """同轮同票门：队册已生效线、波迹逐拍线值、水位牌末态线、导出口径必须一致。"""
+    sim = ws._last_sim
+    if sim is None or not sim.get("节拍"):
+        return False, "尚无仿真波迹，线值无从对拍"
+    ticket = sim.get("票号")
+    snap = ws.configs.snapshot()
+    problems: list[str] = []
+    default_line = {d["编号"]: (d["几乎满线"], d["几乎空线"]) for d in INSTANCES}
+
+    # 1) 逐实例回放波迹：装载拍之前必须恒为旧线，装载拍起恒为新线，
+    #    不允许回退或半拍新旧混比；装载值须等于当前已生效绿单
+    for inst_id in {r["实例"] for r in sim["节拍"]}:
+        rows_i = [r for r in sim["节拍"] if r["实例"] == inst_id]
+        loads = [r for r in rows_i if r.get("装载事件") and r["装载事件"]["实例"] == inst_id]
+        active = snap["已生效"][inst_id]
+        new_pair = (active["几乎满线"], active["几乎空线"])
+        if loads:
+            load_cycle = loads[0]["节拍"]
+            for r in rows_i:
+                pair = (r["几乎满线"], r["几乎空线"])
+                old_pair = (loads[0]["装载事件"]["旧几乎满线"], loads[0]["装载事件"]["旧几乎空线"])
+                if r["节拍"] < load_cycle:
+                    if pair != old_pair:
+                        problems.append(f"{inst_id} 节拍{r['节拍']} 装载前出现非旧线（新旧混比）")
+                else:
+                    if pair != new_pair:
+                        problems.append(f"{inst_id} 节拍{r['节拍']} 装载后未恒为新线")
+            ev = loads[0]["装载事件"]
+            if (ev["新几乎满线"], ev["新几乎空线"]) != new_pair:
+                problems.append(f"{inst_id} 装载事件值与队册绿单不符")
+        else:
+            for r in rows_i:
+                if (r["几乎满线"], r["几乎空线"]) != default_line[inst_id] and \
+                   (r["几乎满线"], r["几乎空线"]) != new_pair:
+                    problems.append(f"{inst_id} 节拍{r['节拍']} 线值既非旧线也非绿单")
+
+    # 2) 水位牌末态线 = 末拍波迹线 = 队册已生效线（末拍所属实例）
+    last = sim["节拍"][-1]
+    inst = last["实例"]
+    active = snap["已生效"][inst]
+    if sim.get("末态几乎满线") != last["几乎满线"] or sim.get("末态几乎空线") != last["几乎空线"]:
+        problems.append("水位牌末态线与波迹末拍不符")
+    if last["几乎满线"] != active["几乎满线"] or last["几乎空线"] != active["几乎空线"]:
+        problems.append("波迹末拍线与队册已生效线不符")
+
+    # 3) 仍挂红单（未转绿）的实例：波迹里绝不允许出现红单新线
+    for inst_id, red in snap["待生效"].items():
+        red_pair = (red["几乎满线"], red["几乎空线"])
+        for r in sim["节拍"]:
+            if r["实例"] == inst_id and (r["几乎满线"], r["几乎空线"]) == red_pair:
+                problems.append(f"{inst_id} 红单未生效即泄漏进波迹节拍{r['节拍']}")
+
+    # 4) 有转绿时票号须同轮
+    if sim.get("转绿清单") and snap["票号"] != ticket:
+        problems.append("票号跨视图不一致")
+    return (not problems), "；".join(problems) if problems else f"队册/波迹/水位牌/导出四线同票 {ticket}"
+
+
 def _gates(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     sim = (extra or {}).get("仿真") or ws._last_sim
     synth = (extra or {}).get("综合") or ws._last_synth
@@ -48,13 +113,20 @@ def _gates(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     sim_ms = float(sim.get("耗时毫秒") or 0)
     synth_ms = float(synth.get("耗时毫秒") or 0)
     latch = int(synth.get("锁存告警") or 0)
+    line_ok, line_note = _line_consistency()
     return {
         "进程异常": {"通过": faults == 0, "实际": faults, "上限": 0, "说明": "仿真/综合不得异常退出"},
         "仿真对拍": {
             "通过": bool(sim.get("通过")) and fail_n == 0,
             "实际": fail_n,
             "上限": 0,
-            "说明": "波形节拍与期望水位须一致",
+            "说明": "波形节拍与影子模型期望水位须一致",
+        },
+        "线值同票": {
+            "通过": line_ok,
+            "实际": ws._last_sim.get("票号") if ws._last_sim else "无",
+            "上限": "同轮同票",
+            "说明": line_note,
         },
         "锁存告警": {
             "通过": latch == 0 and bool(synth.get("通过")),
@@ -91,6 +163,7 @@ def status():
         "演阵次数": ws.stats.drill_count,
         "进程异常": ws.stats.process_faults,
         "实例数": len(INSTANCES),
+        "当前票号": ws.configs.current_ticket(),
         "仿真器就绪": tools["仿真器"],
         "综合器就绪": tools["综合器"],
         "说明": "环队观测台运行中。队册、水位、波迹与综合哨均可查看。",
@@ -112,11 +185,26 @@ def wave():
     return ws.wave_view()
 
 
+@app.get("/api/config")
+def config_view():
+    return ws.configs.snapshot()
+
+
+@app.post("/api/config/request")
+def config_request(body: ConfigBody):
+    """红单：登记改线请求。只改待生效区，已生效线与比较结果不动。"""
+    try:
+        red = ws.configs.request(body.实例, body.几乎满线, body.几乎空线)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"红单": red, "配置": ws.configs.snapshot()}
+
+
 @app.post("/api/sim/run")
 def sim_run():
     sim = ws.run_sim()
     gates = _gates({"仿真": sim})
-    return {"仿真": sim, "门槛": gates}
+    return {"仿真": sim, "门槛": gates, "配置": ws.configs.snapshot()}
 
 
 @app.post("/api/synth/run")
@@ -149,7 +237,6 @@ def drill_run(body: DrillBody):
 @app.post("/api/drill/run-all")
 def drill_all():
     batch = ws.run_all_drills()
-    # 整批前确保综合也跑过，五门可同轮看
     if ws._last_synth is None:
         ws.run_synth()
     gates = _gates(
@@ -174,23 +261,52 @@ def export_summary():
     gates = _gates({})
     sim = ws._last_sim or {}
     synth = ws._last_synth or {}
+    snap = ws.configs.snapshot()
     lines = [
         "环队 · 队况摘要",
         f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}",
+        f"票号：{sim.get('票号')}",
         f"仿真：{'通过' if sim.get('通过') else '未过'} · 失败 {sim.get('失败条数')}",
         f"末态水位：{sim.get('末态水位')} · 满：{sim.get('末态满')} · 空：{sim.get('末态空')}",
+        f"末态线值：几乎满线 {sim.get('末态几乎满线')} · 几乎空线 {sim.get('末态几乎空线')}",
         f"综合：{'通过' if synth.get('通过') else '未过'} · 锁存告警 {synth.get('锁存告警')}",
         "门闩：",
     ]
     for name, g in gates.items():
         lines.append(f"- {name}：{'过' if g['通过'] else '未过'} · {g['说明']}")
-    lines.append("实例：")
+    lines.append("实例线值（已生效绿单）：")
     for inst in INSTANCES:
-        lines.append(f"- 〔{inst['编号']}〕{inst['队名']} · 深{inst['深度']} · 位宽{inst['位宽']}")
+        a = snap["已生效"][inst["编号"]]
+        red = snap["待生效"].get(inst["编号"])
+        tag = (
+            f" · 红单待生效 {red['几乎满线']}/{red['几乎空线']}（票{red['票号']}）"
+            if red
+            else ""
+        )
+        lines.append(
+            f"- 〔{inst['编号']}〕{inst['队名']} · 深{inst['深度']} · "
+            f"几乎满线 {a['几乎满线']} · 几乎空线 {a['几乎空线']}{tag}"
+        )
+    lines.append("装载勾稽（红单请求 → 绿单生效，时间戳可分）：")
+    load_rows = sim.get("装载事件") or []
+    if load_rows:
+        for ev in load_rows:
+            lines.append(
+                f"- 节拍{ev['节拍']} 〔{ev['实例']}〕 "
+                f"{ev['旧几乎满线']}/{ev['旧几乎空线']} → {ev['新几乎满线']}/{ev['新几乎空线']}"
+            )
+    else:
+        lines.append("- 本轮无装载，全部实例保持旧线")
+    # 沿革里红/绿成对勾稽
+    hist = snap["沿革"]
+    red_h = [h for h in hist if h["阶段"] == "红单待生效"]
+    green_h = [h for h in hist if h["阶段"] == "绿单已生效"]
+    lines.append(f"沿革：红单 {len(red_h)} 条 · 绿单 {len(green_h)} 条（红绿同票号可勾）")
     text = "\n".join(lines)
     return {
         "标题": "队况摘要",
         "正文": text,
         "行": [{"内容": ln} for ln in lines],
+        "票号": sim.get("票号"),
         "整包通过": all(g["通过"] for g in gates.values()),
     }

@@ -1,8 +1,11 @@
 # yosys 综合脚本：读入环队，检查锁存推断
+# 检测口径（与后端 workspace.run_synth 一致）：
+#   仅统计最终日志中的 "inferred latch" 警告与 $_DLATCH 单元；
+#   proc 中间过程打印的 $procdff/$dlatch 是 DFF 归并前形态，不算锁存告警。
 read_verilog ../rtl/ring_fifo.v ../rtl/ring_fifo_top.v
 hierarchy -check -top ring_fifo_top
 proc; opt; fsm; opt; memory; opt
 techmap; opt
 stat
-# 导出检查用日志；真正锁存检测由后端解析 yosys 警告/单元
+# 导出检查用网表；真正锁存检测由后端解析 yosys 警告/单元
 write_verilog -noattr /tmp/ringfifo_synth_out.v
